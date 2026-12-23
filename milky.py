@@ -21,7 +21,7 @@ Keys (also printed in the HUD):
     up / down    speed                s        save screenshot (PNG)
     h            hide / show HUD      f        toggle fullscreen
 
-Requires:  pip install pygame numpy    (optional: sounddevice)
+Requires:  pip install -r requirements.txt   (or just run Milky.bat / milky.sh)
 """
 
 import os
@@ -37,7 +37,8 @@ try:
     import numpy as np
 except ImportError as e:  # pragma: no cover
     print("Missing dependency:", e)
-    print("Install with:  pip install pygame numpy")
+    print("Run Milky.bat (Windows) or ./milky.sh (macOS/Linux) to set everything up,")
+    print("or install manually with:  pip install -r requirements.txt")
     sys.exit(1)
 
 try:

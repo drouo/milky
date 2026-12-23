@@ -30,35 +30,53 @@ on top.
   FFT spectrum bars. Falls back to a built-in synthetic beat engine.
 - **Screenshots**, fullscreen, resizable window, live speed/zoom/decay tweaks.
 
-## Install
+## Install & run
+
+Download or clone the repo, then:
+
+- **Windows** — double-click **`Milky.bat`**.
+- **macOS / Linux** — run `./milky.sh`.
+
+The first launch creates a private `.venv` in the Milky folder and installs
+everything into it (takes a minute); after that it starts straight away. If
+Python 3.10+ isn't installed, `Milky.bat` offers to install it with `winget`;
+on macOS/Linux install it from [python.org](https://www.python.org/downloads/)
+or your package manager.
+
+Options are passed straight through to Milky:
 
 ```bash
-pip install pygame numpy
-pip install sounddevice        # optional, for --audio
-pip install moderngl           # optional, for --gpu
+Milky.bat                        # synthetic beat engine, windowed  (./milky.sh on macOS/Linux)
+Milky.bat --audio                # react to your microphone
+Milky.bat --fullscreen
+Milky.bat -W 1280 -H 720
+Milky.bat --preset Supernova     # start on a named preset
+Milky.bat --sharp                # crisp/defined look, calm the flash & glow
+Milky.bat --list                 # list presets/scenes/palettes and exit
+Milky.bat --nobloom              # disable bloom (faster on weak GPUs)
+Milky.bat --gpu                  # GPU render path (moderngl) -- much faster
 ```
 
-## Run
+### Manual install
 
 ```bash
-python milky.py                      # synthetic beat engine, windowed
-python milky.py --audio              # react to your microphone
-python milky.py --fullscreen
-python milky.py -W 1280 -H 720
-python milky.py --preset Supernova   # start on a named preset
-python milky.py --sharp              # crisp/defined look, calm the flash & glow
-python milky.py --list               # list presets/scenes/palettes and exit
-python milky.py --nobloom            # disable bloom (faster on weak GPUs)
-python milky.py --gpu                 # GPU render path (moderngl) -- much faster
+pip install -r requirements.txt
+python milky.py
 ```
+
+Milky uses [pygame-ce](https://pyga.me/), the community edition of pygame
+(same `import pygame`, wheels for current Python versions). If the original
+`pygame` is installed in the same environment, `pip uninstall pygame` first —
+the two packages conflict.
 
 ### GPU render path
 
 `--gpu` moves the feedback warp, bloom and mirror/kaleido onto the GPU as
 fragment-shader passes (via `moderngl`); scenes are still drawn on the CPU and
 uploaded once per frame. On a mid-range card it's roughly **4× faster** at 720p
-and holds 60+ fps at 1080p, versus the pure-CPU path. Falls back to nothing —
-if `moderngl` isn't installed, just omit the flag and the CPU renderer is used.
+and holds 60+ fps at 1080p, versus the pure-CPU path. It needs an OpenGL 3.3+
+context; if your machine can't provide one, omit the flag and the CPU renderer
+is used.
 
 ## Controls
 
