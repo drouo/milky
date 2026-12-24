@@ -1,6 +1,6 @@
 pygame-ce>=2.5
 numpy>=1.24
-# live microphone input for `--audio`
-sounddevice>=0.4
+# live audio for `--audio` / `--mic` (system playback or microphone)
+soundcard>=0.4.3
 # GPU render path for `--gpu` (needs an OpenGL 3.3+ context at runtime)
 moderngl>=5.8

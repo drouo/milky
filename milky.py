@@ -7,7 +7,7 @@ bloom glow, kaleidoscopic mirrors and auto-morphing presets -- and adds a
 big pile of scenes and live options on top.
 
     python milky.py                 # synthetic beat engine, windowed
-    python milky.py --audio         # react to your microphone (needs sounddevice)
+    python milky.py --audio         # react to what the PC is playing
     python milky.py --list          # list presets and exit
     python milky.py -W 1280 -H 720 --fullscreen
 
@@ -30,6 +30,8 @@ import math
 import time
 import random
 import argparse
+import threading
+import warnings
 from collections import deque
 
 try:
@@ -42,9 +44,11 @@ except ImportError as e:  # pragma: no cover
     sys.exit(1)
 
 try:
-    import sounddevice as sd
+    import soundcard as sc
+    # soundcard warns on every capture gap (e.g. when nothing is playing)
+    warnings.filterwarnings("ignore", message="data discontinuity")
 except Exception:
-    sd = None
+    sc = None
 
 TAU = math.tau
 
@@ -97,40 +101,97 @@ class Palette:
 
 
 # --------------------------------------------------------------------------
-# audio: synthetic beat engine OR live microphone (sounddevice)
+# audio: synthetic beat engine OR live input (soundcard)
+#   "system" = whatever the PC is playing (loopback), falls back to the mic
+#   "mic"    = microphone
 # --------------------------------------------------------------------------
 class AudioEngine:
     N = 512          # waveform samples
     BINS = 64        # spectrum bars
+    RATE = 44100
+    FFT = 2048       # live analysis window (~46 ms, long enough to resolve bass)
+    FLOOR = 1e-3     # live input at/below this RMS (~-60 dBFS) is treated as noise
+    WAVE_FLOOR = 0.02  # waveform gain control never boosts quieter peaks than this
 
-    def __init__(self, live=False):
-        self.live = bool(live and sd is not None)
+    def __init__(self, source=None):
+        self.live = False
+        self.label = "synth"     # HUD: SYS / MIC / synth
         self.x = np.linspace(0.0, 1.0, self.N, dtype=np.float32)
         self.bass = self.mid = self.treble = 0.0
         self.beat = 0.0
         self.hit = False
         self.bpm = 125.0
         self.spec = np.zeros(self.BINS, dtype=np.float32)
-        self._avg = 0.0
-        self._buf = np.zeros(self.N, dtype=np.float32)
-        self._stream = None
-        if self.live:
-            try:
-                self._stream = sd.InputStream(
-                    channels=1, samplerate=44100, blocksize=self.N,
-                    callback=self._cb)
-                self._stream.start()
-            except Exception as e:
-                print("live audio failed, using synthetic:", e)
-                self.live = False
+        self._buf = np.zeros(self.FFT, dtype=np.float32)
+        # live analysis: log-spaced bars 40 Hz..12 kHz (tilted +3 dB/octave so
+        # the highs show), bass/mid/treble bands, and slow gain control so quiet
+        # and loud tracks both fill the range
+        f = np.fft.rfftfreq(self.FFT, 1.0 / self.RATE)
+        edges = np.geomspace(40.0, 12000.0, self.BINS + 1)
+        idx = np.searchsorted(f, edges)
+        self._bar_lo, self._bar_end = idx[:-1], idx[-1]
+        self._tilt = 3.0 * np.log2(np.sqrt(edges[:-1] * edges[1:]) / 40.0)
+        b = np.searchsorted(f, [40.0, 160.0, 2000.0, 10000.0])
+        self._bands = [slice(b[0], b[1]), slice(b[1], b[2]), slice(b[2], b[3])]
+        self._win = np.hanning(self.FFT).astype(np.float32)
+        # per-bin FFT magnitude of FLOOR-level white noise
+        self._noise_mag = self.FLOOR * math.sqrt(float(np.sum(self._win ** 2)))
+        self._noise_db = 20.0 * math.log10(self._noise_mag)
+        self._top = self._noise_db + 20.0
+        self._gain = self.WAVE_FLOOR
+        self._pk = [self._noise_mag * 4.0] * 3
+        self._bavg = 0.0
+        self._env = 0.0
+        self._since = 1.0
+        self._clock = time.perf_counter
+        self._last = None
+        self._stop = threading.Event()
+        self._thread = None
+        if source:
+            dev, label = self._open(source)
+            if dev is not None:
+                self.live, self.label = True, label
+                self._thread = threading.Thread(target=self._run, args=(dev,),
+                                                daemon=True)
+                self._thread.start()
 
-    def _cb(self, indata, frames, timeinfo, status):
-        m = indata[:, 0]
-        if len(m) >= self.N:
-            self._buf = m[-self.N:].astype(np.float32)
-        else:
-            self._buf = np.roll(self._buf, -len(m))
-            self._buf[-len(m):] = m
+    def _open(self, source):
+        if sc is None:
+            print("live audio unavailable (soundcard not installed), using synthetic")
+            return None, None
+        if source == "system":
+            try:
+                spk = sc.default_speaker()
+                return sc.get_microphone(spk.id, include_loopback=True), "SYS"
+            except Exception as e:
+                print("can't capture system audio, trying the microphone:", e)
+        try:
+            return sc.default_microphone(), "MIC"
+        except Exception:
+            pass
+        try:
+            mics = sc.all_microphones()
+            if mics:
+                return mics[0], "MIC"
+        except Exception:
+            pass
+        print("no audio input found, using synthetic")
+        return None, None
+
+    def _run(self, dev):
+        try:
+            with dev.recorder(samplerate=self.RATE, channels=1,
+                              blocksize=self.N) as rec:
+                while not self._stop.is_set():
+                    self._push(rec.record(numframes=self.N)[:, 0])
+        except Exception as e:
+            print("live audio failed, using synthetic:", e)
+            self.live, self.label = False, "synth"
+
+    def _push(self, m):
+        # build the new buffer before swapping it in, so the render thread
+        # never sees a half-written one
+        self._buf = np.concatenate((self._buf[len(m):], m))[-self.FFT:].astype(np.float32)
 
     def _spectrum(self, wave):
         mag = np.abs(np.fft.rfft(wave * np.hanning(len(wave))))
@@ -143,17 +204,46 @@ class AudioEngine:
         self.spec = np.maximum(mag, self.spec * 0.86)
         return np.clip(self.spec, 0, 1)
 
+    def _analyze(self):
+        # real time, not the (speed-scaled) animation dt
+        now = self._clock()
+        rdt = 1.0 / 60.0 if self._last is None else min(0.1, max(1e-4, now - self._last))
+        self._last = now
+        relax = math.exp(-rdt / 3.0)           # gain control relaxes over ~3 s
+        buf = self._buf.copy()
+        mag = np.abs(np.fft.rfft(buf * self._win))
+
+        wave = buf[-self.N:]
+        self._gain = max(float(np.max(np.abs(wave))), self._gain * relax, self.WAVE_FLOOR)
+        wave = wave / self._gain
+
+        raw = 20.0 * np.log10(np.maximum.reduceat(mag[: self._bar_end], self._bar_lo) + 1e-9)
+        db = raw + self._tilt
+        self._top = max(float(db.max()), self._top - rdt * 6.0, self._noise_db + 20.0)
+        bars = np.clip((db - self._top) / 50.0 + 1.0, 0.0, 1.0)   # top 50 dB
+        bars *= np.clip((raw - self._noise_db - 6.0) / 10.0, 0.0, 1.0)  # fade out hiss
+        self.spec = np.maximum(bars, self.spec * 0.86 ** (rdt * 60.0))
+
+        lv = [math.sqrt(float(np.mean(mag[s] ** 2))) for s in self._bands]
+        self._pk = [max(v, p * relax, self._noise_mag * 4.0) for v, p in zip(lv, self._pk)]
+        bass, self.mid, self.treble = (v / p for v, p in zip(lv, self._pk))
+
+        # kick = bass energy jumping well above its recent average
+        e = lv[0] * lv[0]
+        self._since += rdt
+        self.hit = (e > self._bavg * 2.0 and self._since > 0.2
+                    and lv[0] > self._noise_mag * 2.0)
+        self._bavg += (e - self._bavg) * min(1.0, rdt * 4.0)
+        if self.hit:
+            self._env, self._since = 1.0, 0.0
+        else:
+            self._env *= math.exp(-rdt * 8.0)
+        self.bass = max(self._env, bass * bass * 0.6)
+        return wave, np.clip(self.spec, 0, 1)
+
     def sample(self, t, dt):
         if self.live:
-            wave = self._buf.copy()
-            mx = float(np.max(np.abs(wave))) or 1.0
-            wave = wave / mx
-            spec = self._spectrum(wave)
-            self.bass = float(np.mean(spec[:8]))
-            self.mid = float(np.mean(spec[8:28]))
-            self.treble = float(np.mean(spec[28:]))
-            self._avg += (self.bass - self._avg) * 0.05
-            self.hit = self.bass > self._avg * 1.6 + 0.02
+            wave, spec = self._analyze()
         else:
             period = 60.0 / self.bpm
             phase = (t % period) / period
@@ -179,11 +269,9 @@ class AudioEngine:
         return wave, spec
 
     def close(self):
-        if self._stream is not None:
-            try:
-                self._stream.stop(); self._stream.close()
-            except Exception:
-                pass
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=0.5)
 
 
 # --------------------------------------------------------------------------
@@ -675,7 +763,7 @@ class Milky:
         self.canvas.fill((0, 0, 0))
         self.tmp = pygame.Surface((self.RW, self.RH)).convert()
 
-        self.audio = AudioEngine(live=args.audio)
+        self.audio = AudioEngine("mic" if args.mic else "system" if args.audio else None)
         self.pal = Palette()
         self.presets = make_presets()
         self.stars = Stars(500, self.RW, self.RH)
@@ -1024,7 +1112,7 @@ class Milky:
             return
         sw, sh_ = surf.get_width(), surf.get_height()
         beat_bar = "#" * int(self.audio.beat * 20)
-        src = "MIC" if self.audio.live else "synth"
+        src = self.audio.label
         vsync_str = f"vsync {'on' if self._vsync else 'off'}"
         lines = [
             (self.big, f"{name}  ::  {p['scene']}",
@@ -1339,7 +1427,9 @@ def parse_args(argv=None):
     ap.add_argument("-H", "--height", type=int, default=600)
     ap.add_argument("--fullscreen", action="store_true")
     ap.add_argument("--audio", action="store_true",
-                    help="react to live microphone input (needs sounddevice)")
+                    help="react to what the PC is playing (falls back to the microphone)")
+    ap.add_argument("--mic", action="store_true",
+                    help="react to the microphone instead")
     ap.add_argument("--preset", default=None, help="start on a preset by name")
     ap.add_argument("--speed", type=float, default=1.0,
                     help="initial speed (0.02 = near-frozen slow, 4.0 = fast)")

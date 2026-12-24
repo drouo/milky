@@ -26,8 +26,9 @@ on top.
 - **7 color palettes** — Rainbow, Fire, Ice, Toxic, Sunset, Neon, Mono.
 - **Mirror / kaleidoscope** modes — none, left-right, quad, 6-fold kaleido.
 - **Bloom glow** pass, **beat flash**, pulsing additive shapes, particle bursts.
-- **Live audio** (optional) — reacts to your microphone via `sounddevice`, with
-  FFT spectrum bars. Falls back to a built-in synthetic beat engine.
+- **Live audio** (optional) — reacts to whatever your PC is playing (or your
+  microphone) via `soundcard`, with FFT spectrum bars. Falls back to a built-in
+  synthetic beat engine.
 - **Screenshots**, fullscreen, resizable window, live speed/zoom/decay tweaks.
 
 ## Install & run
@@ -47,7 +48,8 @@ Options are passed straight through to Milky:
 
 ```bash
 Milky.bat                        # synthetic beat engine, windowed  (./milky.sh on macOS/Linux)
-Milky.bat --audio                # react to your microphone
+Milky.bat --audio                # react to what your PC is playing (Spotify, YouTube...)
+Milky.bat --mic                  # react to your microphone
 Milky.bat --fullscreen
 Milky.bat -W 1280 -H 720
 Milky.bat --preset Supernova     # start on a named preset
@@ -99,11 +101,14 @@ the sharp presets). `0` snaps back to 1×. Start slow with `--speed 0.05`.
 
 ## How the live audio works
 
-With `--audio`, a `sounddevice` input stream fills a rolling sample buffer; each
+With `--audio`, Milky captures your speakers' output (WASAPI loopback on
+Windows, the PulseAudio monitor on Linux) via `soundcard`; if that isn't
+available (e.g. macOS) it falls back to the microphone. `--mic` uses the
+microphone directly. A background thread fills a rolling sample buffer; each
 frame Milky takes an FFT to build the spectrum bars and low/mid/high band
-energies, and does simple energy-based beat detection. Without it (or if
-`sounddevice` isn't installed), a synthetic 125 BPM engine with fills drives the
-visuals so it always looks alive.
+energies, and does simple energy-based beat detection. The HUD shows the source
+— `SYS`, `MIC` or `synth`. With no input (or none found), a synthetic 125 BPM
+engine with fills drives the visuals so it always looks alive.
 
 ## License
 
