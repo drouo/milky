@@ -1445,6 +1445,10 @@ def parse_args(argv=None):
     ap.add_argument("--list", action="store_true", help="list presets and exit")
     ap.add_argument("--benchmark", type=int, default=0, metavar="N",
                     help="run N frames through all presets and print FPS stats")
+    # accept -audio for --audio (any long option typed with one dash)
+    argv = sys.argv[1:] if argv is None else argv
+    argv = ["-" + a if "-" + a.split("=")[0] in ap._option_string_actions else a
+            for a in argv]
     return ap.parse_args(argv)
 
 
